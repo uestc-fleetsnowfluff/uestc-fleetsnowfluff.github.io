@@ -180,9 +180,9 @@ import glob
 import torch
 from tqdm import tqdm  
 
-SG_PATH_PATTERN = r"C:\Users\liusi\Desktop\GRID_Dataset\Mini_Dataset\scene.1.graphs\scene.1.instr.*.sg.*.json"
-INSTR_FILE = r"C:\Users\liusi\Desktop\GRID_Dataset\Mini_Dataset\scene.1.instr.json"
-SAVE_PATH = r"C:\Users\liusi\Desktop\GRID_Dataset\processed_data.pt"
+SG_PATH_PATTERN = r"*\GRID_Dataset\Mini_Dataset\scene.1.graphs\scene.1.instr.*.sg.*.json"
+INSTR_FILE = r"*\GRID_Dataset\Mini_Dataset\scene.1.instr.json"
+SAVE_PATH = r"*\GRID_Dataset\processed_data.pt"
 
 TYPE_VOCAB = {'': 0, 'floor': 1, 'large_object': 2, 'room': 3, 'small_object': 4}
 PAD_TOKEN = "<pad>"
@@ -386,7 +386,7 @@ class Transformer(nn.Module):
         return logits
 
 
-dataset = FastGridDataset(r"C:\Users\liusi\Desktop\GRID_Dataset\processed_data.pt")
+dataset = FastGridDataset(r"*\GRID_Dataset\processed_data.pt")
 train_size = int(0.8 * len(dataset))
 test_size = len(dataset) - train_size
 train_dataset, test_dataset = random_split(dataset, [train_size, test_size])
@@ -494,8 +494,8 @@ PAD_TOKEN = "<pad>"
 UNK_TOKEN = "<unk>"
 NONE_TOKEN = "<none>"
 
-DEFAULT_DATA_ROOT = r"C:\Users\liusi\Desktop\GRID_Dataset\Mini_Dataset"
-DEFAULT_OUT = r"D:\C++\grid_processed.pt"
+DEFAULT_DATA_ROOT = r"*\GRID_Dataset\Mini_Dataset"
+DEFAULT_OUT = r"*\grid_processed.pt"
 
 EDGE_TYPES = ["self", "in", "near", "grasp", "rev_in", "rev_near", "rev_grasp"]
 
@@ -1103,7 +1103,7 @@ def main():
     parser.add_argument("--max-cmd-len", type=int, default=40)
     parser.add_argument("--max-node-words", type=int, default=6)
     parser.add_argument("--no-shuffle-nodes", action="store_true")
-    parser.add_argument("--stats-json", default=r"D:\C++\grid_processed_stats.json")
+    parser.add_argument("--stats-json", default=r"*\grid_processed_stats.json")
     args = parser.parse_args()
 
     t0 = time.time()
@@ -1712,7 +1712,7 @@ def build_model_from_vocabs(vocabs, args, device):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data", default=r"D:\C++\grid_processed.pt")
+    parser.add_argument("--data", default=r"*\grid_processed.pt")
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-3)
@@ -1725,7 +1725,7 @@ def main():
     parser.add_argument("--patience", type=int, default=15)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
-    parser.add_argument("--out-dir", default=r"D:\C++\grid_runs")
+    parser.add_argument("--out-dir", default=r"*\grid_runs")
     parser.add_argument("--eval-only", action="store_true")
     parser.add_argument("--checkpoint", default="")
     parser.add_argument("--split", default="test", choices=["train", "val", "test"])
