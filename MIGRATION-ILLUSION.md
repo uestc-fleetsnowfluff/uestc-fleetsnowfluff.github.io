@@ -359,7 +359,60 @@ assets:
 
 ---
 
-## 10. 备份 / 回滚
+## 10. 长代码块自动折叠
+
+超过 **20 行**的代码块默认收起，底部有条按钮栏可以展开 / 收起。
+
+**配置**：`data/theme.yaml` → `layout.codeblock.expandLines`
+
+```yaml
+layout:
+  codeblock:
+    expandLines: 20    # 超过 20 行折叠；0 = 不折叠
+```
+
+这个值由 `baseof.html` 渲染成 `<body data-code-expand="20">`，再由 `main.ts` 读取。
+
+**注意**：主题自带的 `data/theme.yaml` 里就有 `expandLines` 这个配置项，注释也写着「超过多少行自动折叠」，
+但**模板和脚本里根本没有任何代码读它**——属于主题的「声明的功能未实现」。所以要自己补：
+
+| 文件 | 改动 |
+| --- | --- |
+| `themes/illusion/layouts/_default/baseof.html` | `<body>` 上增加 `data-code-expand="{{ layout.codeblock.expandLines }}"` |
+| `themes/illusion/assets/ts/main.ts` | `enhanceCodeBlocks()` 里新增折叠逻辑 |
+| `assets/css/custom.css` | 按钮栏 + 折叠态样式 |
+
+**实现要点（两个坑）**：
+
+1. **`overflow` 是在 padding 边缘裁切的**。最初按「上下内边距 + N 行行高」算 `max-height`，
+   结果第 21 行从底部内边距里漏出来约 20px。折叠时必须 `padding-bottom: 0 !important`
+   （主题给 `pre` 的 padding 是 `!important`），并把高度算成「上内边距 + N 行行高」。
+2. 折叠态要 `overflow: hidden` 而不是 `overflow-y: hidden`。留 `overflow-x: auto` 的话，
+   超长行会带出横向滚动条压在最后一行上；折叠时直接裁掉，要看长行点「展开全部」即可。
+
+其他细节：
+- 行高用真实元素测量（`lineEls[0].getBoundingClientRect().height`），并在 `document.fonts.ready`
+  和窗口 resize 后重算，避免等宽字体加载后错位。
+- 展开 / 收起用 `is-collapsed` 类切换，`aria-expanded` 同步；
+- 按钮栏出现时，复制按钮自动上移 40px，不会被压住。
+
+**验证**（Chrome headless 实测，非推断）：
+
+| 用例 | 行数 | 结果 |
+| --- | --- | --- |
+| 30 行 | 30 | 折叠显示 20 行，按钮「展开全部 共 30 行」 |
+| 21 行（边界） | 21 | 折叠，显示 20 行 |
+| 20 行（边界） | 20 | 不折叠、无按钮 |
+| 15 行 | 15 | 不折叠、无按钮 |
+| 长行 + 25 行 | 25 | 折叠，无横向滚动条压字 |
+| 点击展开 | — | 高度 481px → 完整高度，文案变「收起」，`aria-expanded=true` |
+| 再次收起 | — | 回到 481px |
+
+**升级注意**：`baseof.html` 与 `main.ts` 都是主题文件，升级会被覆盖，需要重做（搜 `data-code-expand`）。
+
+---
+
+## 11. 备份 / 回滚
 
 迁移前的状态都在 git 里（上一个提交）。
 

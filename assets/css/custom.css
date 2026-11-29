@@ -34,3 +34,63 @@
 :root:not([data-theme='dark']) .bg-image {
   filter: brightness(0.72) saturate(1.05);
 }
+
+/* --------------------------------------------------------------------------
+   2. 长代码块折叠（超过 20 行的代码块）
+   --------------------------------------------------------------------------
+   DOM 由 main.ts 的 enhanceCodeBlocks() 生成：
+     <div class="highlight is-collapsible is-collapsed">
+       <pre style="max-height: xxx px">…</pre>
+       <button class="code-fold-toggle">展开全部 / 收起 · 共 N 行</button>
+     </div>
+   折叠高度由 JS 按「上下内边距 + N 行行高」实测计算，这里只管样式。
+   折叠期间禁用纵向滚动，否则 pre 自带 overflow-x:auto 会让它内部滚动而不是被裁切。
+   -------------------------------------------------------------------------- */
+
+/* 底部多了一条按钮栏，复制按钮要上移，避免压住按钮栏 */
+.highlight.is-collapsible .code-copy-btn {
+  bottom: calc(var(--sp-min) + 40px);
+}
+
+.highlight.is-collapsed pre {
+  /* 两个方向都裁切：留 auto 的话超长行会带出横向滚动条，压在最后一行上 */
+  overflow: hidden;
+  /* 关键：overflow 在 padding 边缘裁切，留着下内边距会让第 N+1 行从下面漏出来约 20px。
+     主题给 pre 的 padding 是 !important，所以这里也要 !important。 */
+  padding-bottom: 0 !important;
+}
+
+.code-fold-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45em;
+  width: 100%;
+  height: 40px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-top: 1px solid var(--c-border);
+  background: transparent;
+  color: var(--c-text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--tr-fast) var(--ez-default),
+    color var(--tr-fast) var(--ez-default);
+}
+
+.code-fold-toggle:hover {
+  background: var(--hover-bg);
+  color: var(--c-primary-500);
+}
+
+.code-fold-toggle:focus-visible {
+  outline: 2px solid var(--c-primary-400);
+  outline-offset: -2px;
+}
+
+.code-fold-toggle em {
+  font-style: normal;
+  opacity: 0.55;
+}

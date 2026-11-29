@@ -429,7 +429,9 @@ layout:
   codeblock:
     showLang: true
     showCopy: true
-    expandLines: 0
+    # 超过该行数（行）的代码块默认折叠，底部按钮可展开/收起；0 = 不折叠
+    # 实现：该值渲染到 <body data-code-expand="N">，由 main.ts 的 enhanceCodeBlocks() 读取
+    expandLines: 20
     lineNumbers: false
 
   # ----- 全局视觉特效（毛玻璃 / 粒子 / 3D 倾斜 / 滚动淡入） -----

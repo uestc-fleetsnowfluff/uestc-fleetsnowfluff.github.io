@@ -91,7 +91,7 @@
     };
   </script>
 </head>
-<body>
+<body{{ with hugo.Data.theme.layout.codeblock }}{{ with .expandLines }} data-code-expand="{{ . }}"{{ end }}{{ end }}>
   {{- /* ========== 背景图层：图片 + 遮罩 ========== */ -}}
   <div class="bg-layer bg-image-layer">
     {{- /*

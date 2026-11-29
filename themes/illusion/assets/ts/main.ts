@@ -1186,6 +1186,59 @@ const EnhancementManager = {
           }, 2000);
         }
       });
+
+      // ========== 站点定制：长代码块自动折叠 ==========
+      // 阈值来自 <body data-code-expand="N">，该值由 data/theme.yaml 的
+      // layout.codeblock.expandLines 渲染（模板：themes/illusion/layouts/_default/baseof.html）。
+      // 超过 N 行的代码块默认收起，底部按钮可展开/收起。
+      const expandLines = parseInt(document.body.dataset.codeExpand || '', 10);
+      if (expandLines > 0) {
+        const lineEls = Array.from(code.querySelectorAll('.line'));
+        if (lineEls.length > expandLines) {
+          // 折叠高度 = 上内边距 + N 行行高（行高用真实元素测量，字体加载后会重算）
+          // 注意：折叠时 CSS 会把 pre 的 padding-bottom 置 0（见 custom.css），
+          // 因为 overflow 在「padding 边缘」裁切，留着下内边距会让第 N+1 行从下面漏出来。
+          const collapsedHeight = (): number => {
+            const cs = getComputedStyle(pre);
+            const padTop = parseFloat(cs.paddingTop) || 0;
+            const lh = lineEls[0]
+              ? lineEls[0].getBoundingClientRect().height
+              : (parseFloat(cs.lineHeight) || 20);
+            return Math.floor(padTop + lh * expandLines);
+          };
+
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'code-fold-toggle';
+
+          const sync = (): void => {
+            const collapsed = highlight.classList.contains('is-collapsed');
+            pre.style.maxHeight = collapsed ? collapsedHeight() + 'px' : '';
+            toggle.innerHTML = `<i class="fas fa-chevron-${collapsed ? 'down' : 'up'}"></i>`
+              + `<span>${collapsed ? '展开全部' : '收起'}</span>`
+              + `<em>共 ${lineEls.length} 行</em>`;
+            toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+          };
+
+          highlight.classList.add('is-collapsible', 'is-collapsed');
+          highlight.appendChild(toggle);
+          sync();
+
+          toggle.addEventListener('click', () => {
+            highlight.classList.toggle('is-collapsed');
+            sync();
+          });
+
+          // 等宽字体加载完成 / 窗口尺寸变化后行高会变，折叠状态下重算一次
+          const relayout = (): void => {
+            if (highlight.classList.contains('is-collapsed')) sync();
+          };
+          if (document.fonts && document.fonts.ready) {
+            document.fonts.ready.then(relayout).catch(() => { /* 忽略 */ });
+          }
+          window.addEventListener('resize', relayout);
+        }
+      }
     });
   },
 
