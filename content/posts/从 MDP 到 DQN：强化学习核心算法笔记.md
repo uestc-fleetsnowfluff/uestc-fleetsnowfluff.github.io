@@ -1,6 +1,6 @@
 ---
 title: "从 MDP 到 DQN：强化学习核心算法笔记"
-date: 2026-12-1T15:56:05+08:00
+date: 2026-12-01T15:56:05+08:00
 draft: false
 author: "uestc-fleetsnowfluff"
 tags: ["大一学习笔记","论文","强化学习"]
