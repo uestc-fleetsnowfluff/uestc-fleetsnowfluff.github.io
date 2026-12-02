@@ -201,6 +201,35 @@ $v_{n}^{\pi}(s)=v_{n-1}^{\pi}(s)+\alpha_{n}\left(r+\gamma v_{n-1}^{\pi}(s')-v_{n
 
 通俗理解时序差分：不需要计算完整未来全部奖励，用即时奖励加上下一时刻价值预测作为目标。
 
+加上计算流程辅助理解：
+
+1. 初始化
+    ```python
+    V = {s: 0 for s in all_states}   # 所有状态初始化为 0（或随机）
+    s = env.reset()
+    ```
+2. 按策略走一步，采样
+    ```python
+    a = π(s)                       # 按当前策略选动作
+    s_next, r = env.step(s, a)     # 环境返回下一状态 s' 和奖励 r
+    ```
+    得到样本 (s, r, s')
+3. 计算 TD 目标和 TD 误差
+    ```python
+    td_target = r + γ * V[s_next]  # 目标：一步真实奖励 + 下一状态当前估计
+    td_error  = td_target - V[s]   # 误差
+    ```
+    V[s_next] 用的是当前估计,也叫自举
+4. 只更新当前状态 s
+    ```python
+    V[s] = V[s] + α * td_error
+    ```
+5. 推进到下一状态，继续
+    ```python
+    s = s_next
+    ```
+
+
 ## 8. Q 学习
 ### Q 函数（状态‑动作价值函数）
 ### $Q$ 函数 $Q^\pi(s,a)$ 描述
