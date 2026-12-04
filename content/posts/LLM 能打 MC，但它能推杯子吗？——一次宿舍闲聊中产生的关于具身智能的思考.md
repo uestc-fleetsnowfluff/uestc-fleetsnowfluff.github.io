@@ -3,7 +3,7 @@ title: "《LLM 能打 MC，但它能推杯子吗？——一次宿舍闲聊中�
 date: 2026-12-04T20:56:05+08:00
 draft: false
 author: "uestc-fleetsnowfluff"
-tags: ["具身智能","LLM","科技随笔"]
+tags: ["具身智能","LLM","科技随笔","强化学习","世界模型"]
 categories: ["ML"]
 math: true
 ---
