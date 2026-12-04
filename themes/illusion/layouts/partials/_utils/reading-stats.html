@@ -1,0 +1,66 @@
+{{- /* 幻梦 Illusion v1.1.0 - 站点定制：阅读统计（字数 + 阅读时间） */ -}}
+{{- /*
+  这是全站唯一的一份统计实现：文章卡片、文章页头、侧栏都调用它，
+  保证同一篇文章在任何位置显示的「字数 / 阅读时间」完全一致。
+
+  规则（要调速只改这三个常量）：
+    汉字      200 字/分钟
+    英文单词  200 词/分钟
+    代码      60 行/分钟（1 秒一行，按「认真读」而不是「扫一眼」估算）
+
+  字数 = 汉字数 + 英文单词数，**不含代码**：
+    围栏代码块（<div class="highlight">）和行内 <code> 都会先剔除再统计，
+    否则像 700 行的训练脚本会把「字数」灌成几千，完全没有参考价值。
+    代码只计入阅读时间（按行算）。
+
+  为什么不用 Hugo 内置的 .ReadingTime / .WordCount：
+    它们按空格分词，中文整段会被算成 1 个「词」，中文博客上完全失真。
+*/ -}}
+
+{{- $hanPerMin := 200 -}}
+{{- $wordPerMin := 200 -}}
+{{- $codeLinesPerMin := 60 -}}
+
+{{- $html := .Content -}}
+{{- /* Chroma 每个代码行都是一个 <span class="line">，行数（含空行）即代码行数 */ -}}
+{{- $codeLines := len (findRE `<span class="line">` $html) -}}
+
+{{- /* 先把代码从正文里挖掉，再统计文字 */ -}}
+{{- $prose := replaceRE `(?s)<div class="highlight">.*?</div>` " " $html -}}
+{{- $prose = replaceRE `(?s)<pre[^>]*>.*?</pre>` " " $prose -}}
+{{- $prose = replaceRE `(?s)<code[^>]*>.*?</code>` " " $prose -}}
+
+{{- /* 再去掉数学公式：本站开启了 passthrough + KaTeX，$...$ / $$...$$ / \(...\) / \[...\]
+在页面上都会被渲染成公式，LaTeX 源码（\text \begin \left \right …）不该算字数。
+注意行内公式也允许跨行——文章里确实存在 $...$ 里换行的写法（内部还有 \text{中文}）。 */ -}}
+{{- $prose = replaceRE `(?s)\$\$.*?\$\$` " " $prose -}}
+{{- $prose = replaceRE `(?s)\\\[.*?\\\]` " " $prose -}}
+{{- $prose = replaceRE `(?s)\$[^$]+?\$` " " $prose -}}
+{{- $prose = replaceRE `(?s)\\\(.*?\\\)` " " $prose -}}
+
+{{- $text := $prose | plainify -}}
+
+{{- /* plainify 之后仍会残留 &amp; &#123; 这类实体，去掉免得被当成单词 */ -}}
+{{- $text = replaceRE `&[a-zA-Z]+;|&#[0-9]+;` " " $text -}}
+
+{{- /* 兜底：公式如果跨了 HTML 标签（例如 $...\$ 被 </p><p> 隔开），
+       上面的规则匹配不到，plainify 之后在这里再清一次残留的 $...$ */ -}}
+{{- $text = replaceRE `(?s)\$[^$]*?\$` " " $text -}}
+
+{{- $han := len (findRE `[\x{4e00}-\x{9fff}]` $text) -}}
+{{- $english := len (findRE `[A-Za-z][A-Za-z0-9_'-]*` $text) -}}
+{{- $words := add $han $english -}}
+
+{{- $minutes := add
+      (div (float $han) (float $hanPerMin))
+      (div (float $english) (float $wordPerMin))
+      (div (float $codeLines) (float $codeLinesPerMin)) -}}
+{{- $minutes = math.Ceil $minutes -}}
+{{- if lt $minutes 1.0 }}{{ $minutes = 1.0 }}{{ end -}}
+
+{{- return (dict
+      "words" $words
+      "han" $han
+      "english" $english
+      "codeLines" $codeLines
+      "minutes" (int $minutes)) -}}

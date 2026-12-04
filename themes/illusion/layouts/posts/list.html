@@ -34,8 +34,10 @@
               </h3>
               {{- /* 发布日期和阅读时间 */ -}}
               <div class="post-meta">
+                {{- /* 站点定制：与文章页共用同一份阅读时间实现 */ -}}
+                {{- $readingTime := partial "_utils/reading-time.html" $page -}}
                 {{ if $page.Date }}<span><i class="fas fa-calendar-alt"></i>{{ $page.Date.Format "2006-01-02" }}</span>{{ end }}
-                {{ if $page.ReadingTime }}<span><i class="fas fa-clock"></i>{{ $page.ReadingTime }}{{ i18n "post_read_time" }}</span>{{ end }}
+                {{ if gt $readingTime 0 }}<span><i class="fas fa-clock"></i>{{ $readingTime }}{{ i18n "post_read_time" }}</span>{{ end }}
               </div>
               {{- /* 文章标签（最多 3 个） */ -}}
               {{ partial "_components/post-terms.html" (dict "Page" $page "Taxonomy" "tags" "Limit" 3) }}

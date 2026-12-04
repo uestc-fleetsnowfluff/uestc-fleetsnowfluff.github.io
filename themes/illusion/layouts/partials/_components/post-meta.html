@@ -5,7 +5,10 @@
     .Page - 页面对象 (必填)
 */ -}}
 {{- $page := .Page -}}
+{{- /* 站点定制：改用统一的阅读时间实现，不再用 Hugo 内置的 .ReadingTime
+       （内置值按空格分词，中文失真，且与文章页显示不一致） */ -}}
+{{- $readingTime := partial "_utils/reading-time.html" $page -}}
 <div class="post-meta">
   {{ if $page.Date }}<span><i class="fas fa-calendar"></i>{{ $page.Date.Format "2006-01-02" }}</span>{{ end }}
-  {{ if $page.ReadingTime }}<span><i class="fas fa-clock"></i>{{ $page.ReadingTime }}{{ i18n "post_read_time" }}</span>{{ end }}
+  {{ if gt $readingTime 0 }}<span><i class="fas fa-clock"></i>{{ $readingTime }}{{ i18n "post_read_time" }}</span>{{ end }}
 </div>
