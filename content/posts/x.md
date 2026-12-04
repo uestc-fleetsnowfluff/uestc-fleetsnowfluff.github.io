@@ -1,446 +1,434 @@
 ---
-title: "DQN 极简实现"
-date: 2026-12-02T21:50:05+08:00
+title: "梦醒时分：半个 World Models on CarRacing"
+date: 2026-12-04T11:49:00+08:00
 draft: false
 author: "uestc-fleetsnowfluff"
-tags: ["大一学习笔记","复现","DQN"]
+tags: ["大一学习笔记","复现","强化学习","世界模型"]
 categories: ["ML"]
 math: true
 ---
 
-## 第一版 DQN （用CartPole-v1测试）
-CartPole-v1：
-一根杆子立在小车上，小车只能向左推或向右推。目标是让杆子尽量不倒。
+引入：在完成极简 DQN 后，我接触到了样本效率更高的世界模型。我觉得世界模型更适合我理想中的具身智能，因此阅读了论文《World Models (Ha & Schmidhuber, 2018)》
 
-- 每活一步奖励 +1；
+## 论文解读
+这篇论文并几乎没有对世界模型做综述，而是一直在说 V–M–C 结构的世界模型。幸好概念框架与 DQN 互通。
 
-- 杆子倾斜超过约 12°，或小车跑出边界，回合结束
-- s: 4 维连续向量：[小车位置, 小车速度, 杆角度, 杆角速度]
-- a: 2 个离散动作：0 左推，1 右推
-- r: 每步 +1，没有额外惩罚
-### 代码如下
+- 核心主张：智能体不必直接在复杂、昂贵的真实环境中从头学习，而是可以先在“脑内”构建一个关于世界的压缩模型，并在这个内部模型生成的“梦境”中高效地学习技能。
+-  V–M–C ：视觉-记忆-控制器，视觉和记忆模块组成复杂的世界模型，控制器体量极小，是一个极简的线性层。
+- 温度调节：温度 τ 与梦境的随机性和不确定性成正比，可以防止控制器恶意利用预测误差钻空子，同时提升梦境中训练的难度
+- 进化策略ES：绕开求导，是一种只利用函数值 $f(x)$ 而不依赖梯度或导数信息来寻找极值的方法。该方法的核心思路：模拟生物进化：维持一个“种群”，通过变异和重组产生后代，再按适应度选择优劣。
+    - (1+1)-ES：最原始形式，1个父代产生1个高斯变异子代，优则留、劣则弃。
+
+    - (μ+λ)-ES 与 (μ, λ)-ES：引入种群。前者从“父代+子代”中选优（可能早熟）；后者只从子代中选（要求 λ > μ），能接受暂时“变差”以跳出局部最优。
+
+    - CMA-ES（协方差矩阵自适应ES）：现代标准方法。它不仅调整均值，还学习搜索分布的协方差矩阵，使变异方向自动适应问题的“地形”，在非平滑、多峰的黑箱问题上表现很强。
+
+## 复现论文中用 CarRacing 测试的经典模型：
 ```python
-import random
-from collections import deque
-import math
+import argparse
+import cv2
+import cma
 import gymnasium as gym
+import h5py
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.optim as optim
+import torch.nn.functional as F
+from tqdm import tqdm
 
-gamma = 0.99
-lr = 1e-3
-batch_size = 32
-buffer_size = 10000
-eps_start, eps_end, eps_decay = 1, 0.05, 500
-target_update = 10
-episodes = 300
+#with h5py.File("data.h5", "r") as f:
+    #print("keys:", list(f.keys()))
+    #for k in f.keys():
+        #print(k, f[k].shape, f[k].dtype)
 
-class Qnet(nn.Module):
-    def __init__(self, s_dim,a_dim):
+# ==================== 设备 ====================
+def get_device():
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+# ==================== 模型 ====================
+class VAE(nn.Module):
+    def __init__(self, latent_dim=32):
         super().__init__()
-        self.qnet = nn.Sequential(nn.Linear(s_dim, 128), nn.ReLU(), nn.Linear(128, 128), nn.ReLU(), nn.Linear(128, a_dim))
+        self.encoder = nn.Sequential(
+            nn.Conv2d(3, 32, 4, 2, 1), nn.ReLU(),
+            nn.Conv2d(32, 64, 4, 2, 1), nn.ReLU(),
+            nn.Conv2d(64, 128, 4, 2, 1), nn.ReLU(),
+            nn.Conv2d(128, 256, 4, 2, 1), nn.ReLU(),
+            nn.Flatten(),
+        )
+        self.fc_mu = nn.Linear(256 * 4 * 4, latent_dim)
+        self.fc_logvar = nn.Linear(256 * 4 * 4, latent_dim)
+        self.fc_dec = nn.Linear(latent_dim, 256 * 4 * 4)
+        self.decoder = nn.Sequential(
+            nn.ConvTranspose2d(256, 128, 4, 2, 1), nn.ReLU(),
+            nn.ConvTranspose2d(128, 64, 4, 2, 1), nn.ReLU(),
+            nn.ConvTranspose2d(64, 32, 4, 2, 1), nn.ReLU(),
+            nn.ConvTranspose2d(32, 3, 4, 2, 1), nn.Sigmoid(),
+        )
+
     def forward(self, x):
-        return self.qnet(x)
+        h = self.encoder(x)
+        mu, logvar = self.fc_mu(h), self.fc_logvar(h)
+        std = torch.exp(0.5 * logvar)
+        z = mu + std * torch.randn_like(std)
+        h_dec = self.fc_dec(z).view(-1, 256, 4, 4)
+        recon = self.decoder(h_dec)
+        return recon, mu, logvar, z
 
-class ReplayBuffer:
-    def __init__(self, capacity):
-        self.buf = deque(maxlen = capacity)
-    def push(self, s, a, r, s2, d):
-        self.buf.append((s, a, r, s2, d))
-    def sample(self, batch_size):
-        batch = random.sample(self.buf, batch_size)
-        s, a, r, s2, d = zip(*batch)
-        return(torch.as_tensor(np.array(s), dtype=torch.float32, device='cuda'),
-            torch.as_tensor(a, dtype=torch.long, device='cuda').unsqueeze(1),
-            torch.as_tensor(r, dtype=torch.float32, device='cuda').unsqueeze(1),
-            torch.as_tensor(np.array(s2), dtype=torch.float32, device='cuda'),
-            torch.as_tensor(d, dtype=torch.float32, device='cuda').unsqueeze(1),
-            )
-    def __len__(self):
-        return len(self.buf)
+    @torch.no_grad()
+    def encode(self, x):
+        return self.fc_mu(self.encoder(x))
 
-env = gym.make("CartPole-v1")
-s_dim = env.observation_space.shape[0]
-a_dim = env.action_space.n
-q_net = Qnet(s_dim, a_dim).to('cuda')
-target_net = Qnet(s_dim,a_dim).to('cuda')
-target_net.load_state_dict(q_net.state_dict())
-target_net.eval()
 
-optimizer = optim.Adam(q_net.parameters(),lr=lr)
-buffer = ReplayBuffer(buffer_size)
-
-def select_a(s, eps):
-    if random.random() < eps:
-        return env.action_space.sample()
-    with torch.no_grad():
-        x = torch.as_tensor(s, dtype=torch.float32, device='cuda').unsqueeze(0)
-        return int(q_net(x).argmax(dim=1).item())
-
-total_steps = 0
-for episode in range(episodes):
-    s, _ = env.reset()
-    done = False
-    ep_r = 0
-
-    while not done:
-        eps = eps_end + (eps_start - eps_end) * math.exp(-total_steps / eps_decay)
-        a = select_a(s,eps)
-        next_s, r, terminated, truncated, _ = env.step(a)
-        done = terminated or truncated
-        buffer.push(s, a, r, next_s, float(terminated))
-        s = next_s
-        ep_r += r
-        total_steps += 1
-
-        if len(buffer) >= batch_size:
-            b_s, b_a, b_r, b_s2, b_d = buffer.sample(batch_size)
-            q_sa = q_net(b_s).gather(1, b_a) 
-            with torch.no_grad():
-                q_next = target_net(b_s2).max(dim=1, keepdim=True)[0]
-                target = r + gamma * q_next * (1 - b_d)
-            loss = nn.functional.mse_loss(q_sa, target)
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-    if episode % target_update == 0:
-        target_net.load_state_dict(q_net.state_dict())
-
-    print(f"Episode {episode:3d} | return={ep_r:6.1f} | eps={eps:.3f} | buffer={len(buffer)}")
-
-env.close()
-```
-### 该代码很简洁，拥有极简的如下结构：
-- Q网络：输入状态，输出每个动作的 Q 值。
-
-- 目标网络：计算 target = r + γ·max Q_target(s')，参数定期从 Q 网络复制。
-
-- 经验回放：存 (s, a, r, s', done)，随机采样打破相关性。
-
-- ε-greedy：前期多探索，后期多利用。
-
-- 训练：损失：MSE(Q(s,a), target)，只对所选动作回传梯度。
-
-### 提升方法：
-- Double DQN：用 q_net 选动作、target_net 估值，缓解过估计
-
-- Huber 损失：nn.functional.smooth_l1_loss
-
-- 软更新：θ⁻ ← τθ + (1-τ)θ⁻
-
-- truncated 的正确处理：d = float(terminated) 且对 truncated 做 bootstrap
-
-- 状态归一化 / 帧堆叠：用于图像或高维状态
-
-### 运行复盘
-#### Return（reward）：
-- Episode 1 ~168呈上升趋势
-- Episode 169 ~ 194 一直是 500 ，
-- Episode 195 ~ 219 0-500震荡，呈下降趋势且出现 return=  11.0 的谷值
-- Episode 220 ~ 299 呈上升趋势，最终维持在 300 ~ 500 之间
-
-#### 原因分析：
-
-推测是某次更新后 Q 值异常，导致策略崩溃，异常策略又产生坏数据，坏数据继续喂给网络，形成负反馈。
-
-- Q 值过估计累积
-    ```python
-    q_next = target_net(b_s2).max(dim=1, keepdim=True)[0]
-    target = r + gamma * q_next * (1 - d)
-    ```
-   max 系统性地高估下一状态价值,误差通过 bootstrap 累积,argmax 选出的动作逐渐偏离真正最优，策略崩溃。
-
-   可使用 Double DQN 修复：
-   
-   Double DQN：
-   - 标准 DQN 用同一个网络 target_net 既选动作又估价值，选和估耦合，max 挑到的就是被这个网络自己高估的动作。
-   
-        数学依据：对一组带噪声的估计取 max，结果的期望大于真实最大值的期望。Jensen 不等式：$$
-        \mathbb{E}\left[\max_{a'} Q(s',a')\right]\ge \max_{a'}\mathbb{E}\left[Q(s',a')\right]$$
-    - 选动作的网络和估价值的网络不是同一个，两个网络的噪声不相关（它们是不同参数、不同更新节奏），一个网络的高估会被另一个网络的“独立意见“压下去
-
-    ```python
-    with torch.no_grad():
-        next_actions = q_net(b_s2).argmax(dim=1, keepdim=True)      # 当前网络选
-        q_next = target_net(b_s2).gather(1, next_actions)           # 目标网络估
-        target = r + gamma * q_next * (1 - b_d)
-    ```
-    结果：整体趋势未改变，且训练效果更差
-
-    调整超参后趋势依旧相同
-
-- 目标网络硬更新问题
-    ```python
-    if episode % target_update == 0:
-        target_net.load_state_dict(q_net.state_dict())
-    ```
-    每 10 个 episode 整体复制一次，目标突变。若复制时q_net刚好异常，则接下来 10 个 episode 都在追一个异常目标。
-
-    可用 繁硬更新 / 软更新 修复，此处选择软更新（目标平滑跟随）：
-    ```python
-    TAU = 0.005
-    for tp, qp in zip(target_net.parameters(), q_net.parameters()):
-        tp.data.copy_(TAU * qp.data + (1 - TAU) * tp.data)
-    #软更新放在 optimizer.step() 之后
-    ```
-    结果：Episode 263 之前表现接近但优于第一版代码，Episode 263 之后几乎稳定在 500 ，偶尔波动也能在两个 Episode 内重回 500
-
-- 学习率偏大
-
-    在 Q 值过估计累积测试中已通过调参验证，排除
-
-- 主要原因锁定：硬更新导致偶然异常的q_net成为目标，影响策略
-
-## 改良后的 DQN
-```python
-import random
-from collections import deque
-import math
-import gymnasium as gym
-import numpy as np
-import torch
-import torch.nn as nn
-import torch.optim as optim
-
-gamma = 0.99
-lr = 3e-4
-batch_size = 64
-buffer_size = 40000
-eps_start, eps_end, eps_decay = 1, 0.01, 500
-target_update = 10
-episodes = 1000
-
-class Qnet(nn.Module):
-    def __init__(self, s_dim,a_dim):
+class MDNRNN(nn.Module):
+    def __init__(self, latent_dim=32, action_dim=3, hidden_dim=256, num_gaussians=5):
         super().__init__()
-        self.qnet = nn.Sequential(nn.Linear(s_dim, 128), nn.ReLU(), nn.Linear(128, 128), nn.ReLU(), nn.Linear(128, a_dim))
-    def forward(self, x):
-        return self.qnet(x)
+        self.lstm = nn.LSTM(latent_dim + action_dim, hidden_dim, batch_first=True)
+        self.fc_pi = nn.Linear(hidden_dim, num_gaussians)
+        self.fc_mu = nn.Linear(hidden_dim, num_gaussians * latent_dim)
+        self.fc_sigma = nn.Linear(hidden_dim, num_gaussians * latent_dim)
+        self.num_gaussians, self.latent_dim = num_gaussians, latent_dim
 
-class ReplayBuffer:
-    def __init__(self, capacity):
-        self.buf = deque(maxlen = capacity)
-    def push(self, s, a, r, s2, d):
-        self.buf.append((s, a, r, s2, d))
-    def sample(self, batch_size):
-        batch = random.sample(self.buf, batch_size)
-        s, a, r, s2, d = zip(*batch)
-        return(torch.as_tensor(np.array(s), dtype=torch.float32, device='cuda'),
-            torch.as_tensor(a, dtype=torch.long, device='cuda').unsqueeze(1),
-            torch.as_tensor(r, dtype=torch.float32, device='cuda').unsqueeze(1),
-            torch.as_tensor(np.array(s2), dtype=torch.float32, device='cuda'),
-            torch.as_tensor(d, dtype=torch.float32, device='cuda').unsqueeze(1),
-            )
-    def __len__(self):
-        return len(self.buf)
-
-env = gym.make("CartPole-v1")
-s_dim = env.observation_space.shape[0]
-a_dim = env.action_space.n
-q_net = Qnet(s_dim, a_dim).to('cuda')
-target_net = Qnet(s_dim,a_dim).to('cuda')
-target_net.load_state_dict(q_net.state_dict())
-target_net.eval()
-
-optimizer = optim.Adam(q_net.parameters(),lr=lr)
-buffer = ReplayBuffer(buffer_size)
-
-def select_a(s, eps):
-    if random.random() < eps:
-        return env.action_space.sample()
-    with torch.no_grad():
-        x = torch.as_tensor(s, dtype=torch.float32, device='cuda').unsqueeze(0)
-        return int(q_net(x).argmax(dim=1).item())
-
-total_steps = 0
-for episode in range(episodes):
-    s, _ = env.reset()
-    done = False
-    ep_r = 0
-    q_mean = float('nan')
-    last_loss = float('nan')
-
-    while not done:
-        eps = eps_end + (eps_start - eps_end) * math.exp(-total_steps / eps_decay)
-        a = select_a(s,eps)
-        next_s, r, terminated, truncated, _ = env.step(a)
-        done = terminated or truncated
-        buffer.push(s, a, r, next_s, float(terminated))
-        s = next_s
-        ep_r += r
-        total_steps += 1
-
-        if len(buffer) >= batch_size:
-            b_s, b_a, b_r, b_s2, b_d = buffer.sample(batch_size)
-            q_sa = q_net(b_s).gather(1, b_a) 
-            
-            #with torch.no_grad():
-                #q_next = target_net(b_s2).max(dim=1, keepdim=True)[0]
-                #target = b_r + gamma * q_next * (1 - b_d)
-            with torch.no_grad():
-                next_actions = q_net(b_s2).argmax(dim=1, keepdim=True)      # 当前网络选
-                q_next = target_net(b_s2).gather(1, next_actions)           # 目标网络估
-                target = b_r + gamma * q_next * (1 - b_d)
-            
-            #loss = nn.functional.mse_loss(q_sa, target)
-            loss = nn.functional.smooth_l1_loss(q_sa, target)
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-            q_mean = q_sa.mean().item()
-            last_loss = loss.item()
-
-            TAU = 0.005
-            for tp, qp in zip(target_net.parameters(), q_net.parameters()):
-                tp.data.copy_(TAU * qp.data + (1 - TAU) * tp.data)
-    if episode % 10 == 0:
-        print(f"Q mean={q_mean:.3f} | loss={last_loss:.4f}")
-    
-    #if episode % target_update == 0:
-        #target_net.load_state_dict(q_net.state_dict())
-
-    print(f"Episode {episode:3d} | return={ep_r:6.1f} | eps={eps:.3f} | buffer={len(buffer)}")
-
-env.close()
-```
-值得一提的是，新模型在 Episode 867 出现了**策略塌缩**（loss 小但 return 低）
-
-原因：loss 小并不代表策略好，只代表网络在拟合它自己的 bootstrap 目标。而目标本身可以一起塌缩。换言之，**网络在拟合一个“错得自洽”的世界模型**
-- buffer 被坏经验填满，好数据被挤掉
-- 软更新 + 小学习率，让网络失去了恢复能力
-- 策略塌缩导致动作分布偏斜
-
-## 与 2015 年 Nature 版 DQN 在核心算法上的对比
-
-- 经验回放池较小
-- 目标网络更新频率较高
-- 缺少奖励裁剪（多游戏时重要，因此先忽略）
-- 缺少**动作重复（跳帧）+ 帧堆叠**：每选定一个动作，在环境中重复执行4次
-
-跳帧作用：
-- 减少计算量：不用每帧都做一次决策；
-- 让动作持续更久：Atari 里单帧决策太频繁，动作效果被稀释；
-- 奖励累积：k 步奖励加一起，信号更强。
+    def forward(self, z_seq, a_seq, hidden=None):
+        rnn_input = torch.cat([z_seq, a_seq], dim=-1)
+        rnn_out, hidden = self.lstm(rnn_input, hidden)
+        B, S, _ = rnn_out.shape
+        pi = F.softmax(self.fc_pi(rnn_out), dim=-1)
+        mu = self.fc_mu(rnn_out).view(B, S, self.num_gaussians, self.latent_dim)
+        sigma = F.elu(self.fc_sigma(rnn_out).view(B, S, self.num_gaussians, self.latent_dim)) + 1.0
+        return pi, mu, sigma, hidden
 
 
-添加跳帧机制：
-```python
-import random
-from collections import deque
-import math
-import gymnasium as gym
-import numpy as np
-import torch
-import torch.nn as nn
-import torch.optim as optim
-
-gamma = 0.99
-lr = 3e-4
-batch_size = 64
-buffer_size = 40000
-eps_start, eps_end, eps_decay = 1, 0.01, 500
-target_update = 10
-episodes = 1000
-frame_skip = 4
-
-class Qnet(nn.Module):
-    def __init__(self, s_dim,a_dim):
+class Controller(nn.Module):
+    def __init__(self, input_dim=288, output_dim=3):
         super().__init__()
-        self.qnet = nn.Sequential(nn.Linear(s_dim, 128), nn.ReLU(), nn.Linear(128, 128), nn.ReLU(), nn.Linear(128, a_dim))
+        self.fc = nn.Linear(input_dim, output_dim)
     def forward(self, x):
-        return self.qnet(x)
+        return self.fc(x)
 
-class ReplayBuffer:
-    def __init__(self, capacity):
-        self.buf = deque(maxlen = capacity)
-    def push(self, s, a, r, s2, d):
-        self.buf.append((s, a, r, s2, d))
-    def sample(self, batch_size):
-        batch = random.sample(self.buf, batch_size)
-        s, a, r, s2, d = zip(*batch)
-        return(torch.as_tensor(np.array(s), dtype=torch.float32, device='cuda'),
-            torch.as_tensor(a, dtype=torch.long, device='cuda').unsqueeze(1),
-            torch.as_tensor(r, dtype=torch.float32, device='cuda').unsqueeze(1),
-            torch.as_tensor(np.array(s2), dtype=torch.float32, device='cuda'),
-            torch.as_tensor(d, dtype=torch.float32, device='cuda').unsqueeze(1),
-            )
-    def __len__(self):
-        return len(self.buf)
 
-env = gym.make("CartPole-v1")
-s_dim = env.observation_space.shape[0]
-a_dim = env.action_space.n
-q_net = Qnet(s_dim, a_dim).to('cuda')
-target_net = Qnet(s_dim,a_dim).to('cuda')
-target_net.load_state_dict(q_net.state_dict())
-target_net.eval()
 
-optimizer = optim.Adam(q_net.parameters(),lr=lr)
-buffer = ReplayBuffer(buffer_size)
+def preprocess(obs):
+    """(96,96,3) uint8 -> (1,3,64,64) float32 [0,1]"""
+    obs = cv2.resize(obs, (64, 64), interpolation=cv2.INTER_AREA)
+    obs = obs.astype(np.float32) / 255.0
+    obs = np.transpose(obs, (2, 0, 1))
+    return torch.from_numpy(obs).unsqueeze(0)
 
-def select_a(s, eps):
-    if random.random() < eps:
-        return env.action_space.sample()
-    with torch.no_grad():
-        x = torch.as_tensor(s, dtype=torch.float32, device='cuda').unsqueeze(0)
-        return int(q_net(x).argmax(dim=1).item())
 
-total_steps = 0
-for episode in range(episodes):
-    s, _ = env.reset()
-    done = False
-    ep_r = 0
-    q_mean = float('nan')
-    last_loss = float('nan')
+def set_params_from_flat(model, flat_params):
+    w_size = model.fc.weight.numel()
+    w = torch.tensor(flat_params[:w_size], dtype=torch.float32).view(model.fc.weight.shape)
+    b = torch.tensor(flat_params[w_size:], dtype=torch.float32)
+    model.fc.weight.data.copy_(w)
+    model.fc.bias.data.copy_(b)
 
-    while not done:
-        eps = eps_end + (eps_start - eps_end) * math.exp(-total_steps / eps_decay)
-        a = select_a(s,eps)
-        total_r = 0
-        for _ in range(frame_skip):
-            next_s, r, terminated, truncated, _ = env.step(a)
-            total_r += r 
-            done = terminated or truncated
-            if done:
-                break
-        buffer.push(s, a, total_r, next_s, float(terminated))
-        s = next_s
-        ep_r += total_r
-        total_steps += 1
 
-        if len(buffer) >= batch_size:
-            b_s, b_a, b_r, b_s2, b_d = buffer.sample(batch_size)
-            q_sa = q_net(b_s).gather(1, b_a) 
-            
-            #with torch.no_grad():
-                #q_next = target_net(b_s2).max(dim=1, keepdim=True)[0]
-                #target = b_r + gamma * q_next * (1 - b_d)
+def make_env(render=False):
+    return gym.make("CarRacing-v3", continuous=True,
+                    render_mode="human" if render else "rgb_array")
+
+
+
+def collect_data(num_episodes=500, max_steps=1000, save_path="data.h5"):
+    env = make_env(render=False)
+    with h5py.File(save_path, "w") as f:
+        obs_dset = f.create_dataset("obs", shape=(0, 96, 96, 3), maxshape=(None, 96, 96, 3),
+                                    dtype=np.uint8, chunks=(100, 96, 96, 3))
+        #act_dset = f.create_dataset("actions", shape=(0, 3), maxshape=(None, 3),
+                                    #dtype=np.float32, chunks=(1000, 3))
+        rew_dset = f.create_dataset("rewards", shape=(0,), maxshape=(None,),
+                                    dtype=np.float32, chunks=(10000,))
+        #done_dset = f.create_dataset("dones", shape=(0,), maxshape=(None,),
+                                     #dtype=bool, chunks=(10000,))
+        
+        for ep in tqdm(range(num_episodes)):
+            reset_out = env.reset()
+            obs = reset_out[0] if isinstance(reset_out, tuple) else reset_out
+            action = np.zeros(3, dtype=np.float32)
+            ep_obs, ep_act, ep_rew, ep_done = [], [], [], []
+            for _ in range(max_steps):
+                action = np.clip(action + np.random.normal(0, 0.3, 3),
+                                 [-1, 0, 0], [1, 1, 1]).astype(np.float32)
+                step_out = env.step(action)
+                if len(step_out) == 5:
+                    next_obs, reward, term, trunc, _ = step_out
+                    done = term or trunc
+                else:
+                    next_obs, reward, done, _ = step_out
+                ep_obs.append(obs); ep_act.append(action)
+                ep_rew.append(reward); ep_done.append(done)
+                obs = next_obs
+                if done:
+                    break
+
+            n = len(ep_obs)
+            cur = obs_dset.shape[0]
+            obs_dset.resize((cur + n, 96, 96, 3)); act_dset.resize((cur + n, 3))
+            rew_dset.resize((cur + n,));           done_dset.resize((cur + n,))
+            obs_dset[cur:cur + n] = np.array(ep_obs, dtype=np.uint8)
+            act_dset[cur:cur + n] = np.array(ep_act, dtype=np.float32)
+            rew_dset[cur:cur + n] = np.array(ep_rew, dtype=np.float32)
+            done_dset[cur:cur + n] = np.array(ep_done, dtype=bool)
+    env.close()
+    print(f"数据已保存: {save_path}")
+
+
+
+def train_vae(device, data_path="data.h5", epochs=20, batch_size=64,
+              lr=3e-3, chunk=512, save_path="vae.pt"):
+    with h5py.File(data_path, "r") as f:
+        n = f["obs"].shape[0]
+    vae = VAE().to(device)
+    opt = torch.optim.Adam(vae.parameters(), lr=lr)
+    vae.train()
+    for epoch in range(epochs):
+        perm = np.random.permutation(n)
+        total, cnt = 0.0, 0
+        for start in range(0, n, chunk):
+            idx = np.sort(perm[start:start + chunk])
+            with h5py.File(data_path, "r") as f:
+                raw = f["obs"][start:start + chunk]
+            order = np.random.permutation(len(raw))
+            obs = torch.stack([preprocess(o).squeeze(0) for o in raw]).to(device)
+            for i in range(0, len(obs), batch_size):
+                x = obs[i:i + batch_size]
+                recon, mu, logvar, _ = vae(x)
+                recon_loss = F.binary_cross_entropy(recon, x, reduction="sum") / x.size(0)
+                kl = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp()) / x.size(0)
+                loss = recon_loss + 0.5 * kl
+                opt.zero_grad(); loss.backward(); opt.step()
+                total += loss.item(); cnt += 1
+        print(f"VAE epoch {epoch + 1}/{epochs}: loss={total / max(cnt, 1):.4f}")
+    torch.save(vae.state_dict(), save_path)
+    print(f"VAE 已保存: {save_path}")
+
+
+
+def encode_all(device, data_path="data.h5", z_path="z_data.h5", chunk=2048):
+    vae = VAE().to(device).eval()
+    vae.load_state_dict(torch.load("vae.pt", map_location=device, weights_only=True))
+    with h5py.File(data_path, "r") as f:
+        n = f["obs"].shape[0]
+        actions = np.asarray(f["actions"][:], dtype=np.float32)
+        dones = f["dones"][:]
+    with h5py.File(z_path, "w") as f:
+        z_dset = f.create_dataset("z", shape=(n, 32), dtype=np.float32)
+        for start in range(0, n, chunk):
+            with h5py.File(data_path, "r") as f:
+                raw = f["obs"][start:start + chunk]
+            obs = torch.stack([preprocess(o).squeeze(0) for o in raw]).to(device)
             with torch.no_grad():
-                next_actions = q_net(b_s2).argmax(dim=1, keepdim=True)
-                q_next = target_net(b_s2).gather(1, next_actions)           
-                target = b_r + gamma * q_next * (1 - b_d)
-            
-            #loss = nn.functional.mse_loss(q_sa, target)
-            loss = nn.functional.smooth_l1_loss(q_sa, target)
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-            q_mean = q_sa.mean().item()
-            last_loss = loss.item()
+                z = vae.encode(obs).cpu().numpy()
+            z_dset[start:start + len(z)] = z
+        f.create_dataset("actions", data=actions)
+        f.create_dataset("dones", data=dones)
+    print(f"编码完成: {z_path}")
 
-            TAU = 0.005
-            for tp, qp in zip(target_net.parameters(), q_net.parameters()):
-                tp.data.copy_(TAU * qp.data + (1 - TAU) * tp.data)
-    if episode % 10 == 0:
-        print(f"Q mean={q_mean:.3f} | loss={last_loss:.4f}")
-    
-    #if episode % target_update == 0:
-        #target_net.load_state_dict(q_net.state_dict())
 
-    print(f"Episode {episode:3d} | return={ep_r:6.1f} | eps={eps:.3f} | buffer={len(buffer)}")
+def train_rnn(device, z_path="z_data.h5", seq_len=32, epochs=10,
+              batch_size=32, lr=1e-3, save_path="rnn.pt"):
+    with h5py.File(z_path, "r") as f:
+        zs = f["z"][:]
+    with h5py.File("data.h5", "r") as f:
+        actions = f["actions"][:]
+        dones = f["dones"][:]
 
-env.close()
+    # 按 episode 边界切序列，避免跨 episode 污染
+    ends = list(np.where(dones)[0] + 1)
+    if not ends or ends[-1] < len(zs):
+        ends.append(len(zs))
+    starts = [0] + ends[:-1]
+    sequences = []
+    for s, e in zip(starts, ends):
+        for i in range(s, e - seq_len):
+            sequences.append((zs[i:i + seq_len],
+                              actions[i:i + seq_len],
+                              zs[i + 1:i + seq_len + 1]))
+    print(f"构造了 {len(sequences)} 条序列")
+
+    rnn = MDNRNN().to(device)
+    opt = torch.optim.Adam(rnn.parameters(), lr=lr)
+    rnn.train()
+    for epoch in range(epochs):
+        np.random.shuffle(sequences)
+        total, cnt = 0.0, 0
+        for start in range(0, len(sequences), batch_size):
+            batch = sequences[start:start + batch_size]
+            z_seq = torch.tensor(np.stack([b[0] for b in batch]), dtype=torch.float32, device=device)
+            a_seq = torch.tensor(np.stack([b[1] for b in batch]), dtype=torch.float32, device=device)
+            z_next = torch.tensor(np.stack([b[2] for b in batch]), dtype=torch.float32, device=device)
+
+            pi, mu, sigma, _ = rnn(z_seq, a_seq)
+            z_exp = z_next.unsqueeze(2)
+            log_prob = -0.5 * (((z_exp - mu) / sigma) ** 2
+                               + 2 * torch.log(sigma) + np.log(2 * np.pi)).sum(-1)
+            log_prob = torch.log(pi + 1e-8) + log_prob
+            nll = -torch.logsumexp(log_prob, dim=-1).mean()
+
+            opt.zero_grad(); nll.backward(); opt.step()
+            total += nll.item(); cnt += 1
+        print(f"RNN epoch {epoch + 1}/{epochs}: nll={total / max(cnt, 1):.4f}")
+    torch.save(rnn.state_dict(), save_path)
+    print(f"RNN 已保存: {save_path}")
+
+
+
+def run_episode(controller, vae, rnn, env, device, max_steps=1000):
+    reset_out = env.reset()
+    obs = reset_out[0] if isinstance(reset_out, tuple) else reset_out
+    hidden = None
+    prev_z = None
+    prev_action = np.zeros(3, dtype=np.float32)
+    total_reward = 0.0
+
+    for _ in range(max_steps):
+        with torch.no_grad():
+            z = vae.encode(preprocess(obs).to(device))
+            if prev_z is not None:
+                rnn_in = torch.cat([prev_z,
+                                    torch.from_numpy(prev_action).unsqueeze(0).to(device)],
+                                   dim=-1).unsqueeze(1)
+                _, hidden = rnn.lstm(rnn_in, hidden)
+            if hidden is None:
+                hidden = (torch.zeros(1, 1, 256, device=device),
+                          torch.zeros(1, 1, 256, device=device))
+            h = hidden[0][-1]
+            action = controller(torch.cat([z, h], dim=-1)).squeeze(0).cpu().numpy()
+
+        action = np.clip(action, [-1, 0, 0], [1, 1, 1]).astype(np.float32)
+        step_out = env.step(action)
+        if len(step_out) == 5:
+            obs, reward, term, trunc, _ = step_out
+            done = term or trunc
+        else:
+            obs, reward, done, _ = step_out
+        total_reward += reward
+        prev_z = z; prev_action = action
+        if done:
+            break
+    return total_reward
+
+
+def train_controller(num_generations=100, save_prefix="controller"):
+    # CMA-ES 和 batch=1 推理在 CPU 上更划算
+    device = torch.device("cpu")
+    vae = VAE().to(device).eval()
+    vae.load_state_dict(torch.load("vae.pt", map_location=device, weights_only=True))
+    rnn = MDNRNN().to(device).eval()
+    rnn.load_state_dict(torch.load("rnn.pt", map_location=device, weights_only=True))
+    controller = Controller().to(device)
+    env = make_env(render=False)
+
+    es = cma.CMAEvolutionStrategy(np.zeros(867), 0.3, {"popsize": 64, "seed": 0})
+    for gen in range(num_generations):
+        if es.stop():
+            break
+        solutions = es.ask()
+        rewards = []
+        for params in solutions:
+            set_params_from_flat(controller, params)
+            rewards.append(-run_episode(controller, vae, rnn, env, device))
+        es.tell(solutions, rewards)
+        print(f"Gen {gen + 1}: best reward = {-min(rewards):.2f}")
+        if (gen + 1) % 10 == 0:
+            torch.save(controller.state_dict(), f"{save_prefix}_{gen + 1}.pt")
+    torch.save(controller.state_dict(), f"{save_prefix}_final.pt")
+    env.close()
+    print(f"控制器已保存: {save_prefix}_final.pt")
+
+
+
+def play(device):
+    vae = VAE().to(device).eval()
+    vae.load_state_dict(torch.load("vae.pt", map_location=device, weights_only=True))
+    rnn = MDNRNN().to(device).eval()
+    rnn.load_state_dict(torch.load("rnn.pt", map_location=device, weights_only=True))
+    controller = Controller().to(device).eval()
+    controller.load_state_dict(torch.load("controller_final.pt", map_location=device, weights_only=True))
+    env = make_env(render=True)
+    reward = run_episode(controller, vae, rnn, env, device)
+    print(f"Episode reward: {reward:.2f}")
+    env.close()
+
+
+# ==================== main ====================
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--stage", required=True,
+                   choices=["collect", "vae", "rnn", "ctrl", "play", "all"])
+    p.add_argument("--episodes", type=int, default=500)
+    p.add_argument("--vae-epochs", type=int, default=20)
+    p.add_argument("--rnn-epochs", type=int, default=10)
+    p.add_argument("--ctrl-gens", type=int, default=100)
+    args = p.parse_args()
+
+    device = get_device()
+    print(f"使用设备: {device}")
+
+    if args.stage == "collect":
+        collect_data(args.episodes)
+    elif args.stage == "vae":
+        train_vae(device, epochs=args.vae_epochs)
+    elif args.stage == "rnn":
+        encode_all(device)
+        train_rnn(device, epochs=args.rnn_epochs)
+    elif args.stage == "ctrl":
+        train_controller(args.ctrl_gens)
+    elif args.stage == "play":
+        play(device)
+    elif args.stage == "all":
+        collect_data(args.episodes)
+        train_vae(device, epochs=args.vae_epochs)
+        encode_all(device)
+        train_rnn(device, epochs=args.rnn_epochs)
+        train_controller(args.ctrl_gens)
+        play(device)
+
+
+if __name__ == "__main__":
+    main()
 ```
-说实话，跳帧对CartPole除了算的更快之外没作用
+## 悲！
+Box2D 库年久失修，不支持python 3.14.0 和3.13.0，尝试 conda 安装转 pip 管理存在版本问题且无法更新，社区库的Box2D也无法提供预编译 wheel ，更改代码写法也无法绕过报错，rnn 参数无法训练。因此可视的复现结果只有vae_Loss:
+
+- vae_loss 在 20 epoches 内下降到 5733.3823，虽高于原文的 4000 - 5000 ，但仍处于相同数量级。
+
+## 代码解读
+### 模型
+#### VAE model
+通过定义encode函数确保推理时的图无噪音
+
+通过定义forward函数为训练时添加噪音
+#### MDNRNN model
+再次返回 mu，但与VAE的 mu 含义不同，此处的 mu 时预测出的未来一帧的 mu
+
+#### Controller model
+单线性层：
+- 参数少，用 CMA-ES 优化速度更快
+- 世界模型承担理解，策略只负责简单决策
+- 避免过拟合 + 可解释
+
+### 工具
+#### preprocess
+#### set_params_from_flat
+把 CMA-ES 的一维向量变成 Controller 的二维权重向量和偏重一维向量
+#### make_env
+#### collect_data
+- 累积随机游走：
+    ```python
+    action = np.clip(action + np.random.normal(0, 0.3, 3),[-1, 0, 0], [1, 1, 1])
+    ```   
+    动作会慢慢漂移，有惯性，比纯随机更连续，能开出一些有意义的轨迹
+
+- 兼容 gymnasium 、旧 gym 的返回值差异（不光Box2D，这gymnasium也是个屎山）：
+        分不同类类型的 step_out ，reset_out     
+### 训练
+#### train_vae
+#### encode_all + train_rnn
+#### run_episode + train_controller
+- run_episode：被给定一套 controller 参数，在真实环境里跑一整局，返回总奖励。它是 train_controller 里 CMA-ES 评估每个候选解适应度的函数
+- train_controller：冻结 VAE 、RNN，只训练 Controller
+### 测试 
+#### play
+
