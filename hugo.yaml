@@ -138,6 +138,8 @@ markup:
           inline:
             - ['\(', '\)']
             - ['$', '$']
+    renderer:
+      unsafe: true
 
 # ========== 输出格式 ==========
 # home 需要 JSON：本地搜索的索引文件由 layouts/_default/index.json 生成。

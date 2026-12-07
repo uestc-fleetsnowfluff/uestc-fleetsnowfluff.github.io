@@ -3,7 +3,7 @@ title: "梦醒时分：半个 World Models on CarRacing"
 date: 2026-12-04T11:49:00+08:00
 draft: false
 author: "uestc-fleetsnowfluff"
-tags: ["大一学习笔记","复现","强化学习","世界模型"]
+tags: ["大一学习笔记","论文","复现","强化学习","世界模型"]
 categories: ["ML"]
 math: true
 ---
