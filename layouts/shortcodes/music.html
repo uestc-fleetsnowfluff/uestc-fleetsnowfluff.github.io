@@ -1,0 +1,146 @@
+{{- /* ==========================================================================
+   音乐盒短代码 —— 站点级（layouts/shortcodes/music.html），不修改主题核心代码
+   --------------------------------------------------------------------------
+   用法：
+     {{< music src="歌.mp3" title="歌名" artist="歌手" cover="封面.jpg" loop="true" >}}
+
+   参数：
+     src     必填。默认相对于 /music/；以 "/" 或 "http" 开头则原样使用。
+     title   可选，歌名。
+     artist  可选，歌手 / 说明。
+     cover   可选，封面。默认相对于 /images/covers/；以 "/" 或 "http" 开头则原样使用。
+     loop    可选，"true" 循环播放，默认 false。
+
+   说明：
+     - 只在写了这个短代码的文章里渲染，不是全站背景音乐。
+     - 样式只用主题已有的 CSS 变量（--c-surface-overlay / --c-border / --blur-lg …），
+       深浅色模式会自动跟随；每个变量都带 fallback，变量缺失也不会塌。
+     - 样式放在全站样式表 assets/css/custom.css 里（第 3 节），不再内联注入：
+       内联 <style> 依赖内容渲染路径，一旦某次渲染跳过注入，播放器就会完全失去样式。
+   ========================================================================== */ -}}
+
+{{- $src := .Get "src" -}}
+{{- if not $src -}}
+  {{- errorf "music shortcode: 缺少 src 参数（%s）" .Position -}}
+{{- end -}}
+
+{{- $title := .Get "title" | default "" -}}
+{{- $artist := .Get "artist" | default "" -}}
+{{- $cover := .Get "cover" | default "" -}}
+{{- $loopRaw := lower (.Get "loop" | default "false") -}}
+{{- $loop := in (slice "true" "1" "yes" "on") $loopRaw -}}
+
+{{- /* ---- 路径解析：相对路径默认落在 /music/ 与 /images/covers/ ---- */ -}}
+{{- $srcURL := $src -}}
+{{- if not (or (hasPrefix $src "http://") (hasPrefix $src "https://") (hasPrefix $src "/")) -}}
+  {{- $srcURL = printf "/music/%s" $src -}}
+{{- end -}}
+{{- $coverURL := "" -}}
+{{- with $cover -}}
+  {{- $coverURL = . -}}
+  {{- if not (or (hasPrefix . "http://") (hasPrefix . "https://") (hasPrefix . "/")) -}}
+    {{- $coverURL = printf "/images/covers/%s" . -}}
+  {{- end -}}
+{{- end -}}
+
+{{- $uid := printf "music-box-%d" .Ordinal -}}
+
+
+<div class="music-box" id="{{ $uid }}" data-loop="{{ if $loop }}1{{ else }}0{{ end }}">
+  <audio preload="metadata" src="{{ $srcURL }}"></audio>
+
+  <div class="music-box__cover">
+    {{- with $coverURL -}}
+      <img src="{{ . }}" alt="{{ $title | default "封面" }}" loading="lazy">
+    {{- else -}}
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 18V6l10-2v12"></path>
+        <circle cx="6.5" cy="18" r="2.5"></circle>
+        <circle cx="16.5" cy="16" r="2.5"></circle>
+      </svg>
+    {{- end -}}
+  </div>
+
+  <div class="music-box__main">
+    <div class="music-box__title">{{ $title | default "未命名音轨" }}</div>
+    <div class="music-box__artist">
+      <span>{{ $artist | default "未知歌手" }}</span>
+      {{- if $loop }}<span class="music-box__loop">循环</span>{{ end -}}
+    </div>
+    <div class="music-box__progress" role="presentation">
+      <div class="music-box__track"><div class="music-box__fill"></div></div>
+    </div>
+    <div class="music-box__time">0:00 / 0:00</div>
+  </div>
+
+  <button type="button" class="music-box__play" aria-label="播放" aria-pressed="false">
+    <svg class="mb-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.53.85l10-6.5a1 1 0 0 0 0-1.7l-10-6.5A1 1 0 0 0 8 5.5z"></path></svg>
+    <svg class="mb-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5h3v14H8zM13 5h3v14h-3z"></path></svg>
+  </button>
+</div>
+
+<script>
+  (function () {
+    var root = document.getElementById('{{ $uid }}');
+    if (!root) return;
+    var audio = root.querySelector("audio");
+    var btn = root.querySelector(".music-box__play");
+    var fill = root.querySelector(".music-box__fill");
+    var timeEl = root.querySelector(".music-box__time");
+    var progress = root.querySelector(".music-box__progress");
+    if (!audio || !btn) return;
+
+    if (root.getAttribute("data-loop") === "1") audio.loop = true;
+
+    function fmt(sec) {
+      if (!isFinite(sec) || sec < 0) return "0:00";
+      var m = Math.floor(sec / 60);
+      var s = Math.floor(sec % 60);
+      return m + ":" + (s < 10 ? "0" : "") + s;
+    }
+    function paint() {
+      var dur = audio.duration;
+      var cur = audio.currentTime;
+      fill.style.width = (isFinite(dur) && dur > 0) ? (cur / dur * 100) + "%" : "0%";
+      timeEl.textContent = fmt(cur) + " / " + fmt(dur);
+    }
+    function setPlaying(on) {
+      root.classList.toggle("is-playing", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.setAttribute("aria-label", on ? "暂停" : "播放");
+    }
+
+    audio.addEventListener("loadedmetadata", paint);
+    audio.addEventListener("timeupdate", paint);
+    audio.addEventListener("play", function () { setPlaying(true); });
+    audio.addEventListener("pause", function () { setPlaying(false); });
+    audio.addEventListener("ended", function () { setPlaying(false); paint(); });
+    audio.addEventListener("error", function () {
+      setPlaying(false);
+      timeEl.textContent = "音频加载失败";
+      timeEl.classList.add("is-error");
+    });
+
+    btn.addEventListener("click", function () {
+      if (audio.paused) {
+        var p = audio.play();
+        if (p && p.catch) {
+          p.catch(function () {
+            timeEl.textContent = "无法播放，请检查文件";
+            timeEl.classList.add("is-error");
+          });
+        }
+      } else {
+        audio.pause();
+      }
+    });
+
+    progress.addEventListener("click", function (e) {
+      if (!isFinite(audio.duration) || audio.duration <= 0) return;
+      var rect = progress.getBoundingClientRect();
+      var ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      audio.currentTime = ratio * audio.duration;
+      paint();
+    });
+  })();
+</script>

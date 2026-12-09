@@ -474,7 +474,82 @@ layout:
 
 ---
 
-## 12. 备份 / 回滚
+## 12. 音乐盒短代码
+
+### 原生支持检查结论
+
+幻梦**没有**任何音频/音乐播放器短代码。而且它连自己 README 里写的 `{{< skills >}}`、`{{< links-grid >}}`
+都用不了——主题根本没有 `themes/illusion/layouts/shortcodes/` 目录，那几个 partial 放在
+`layouts/partials/_shortcodes/`，Hugo 不把它们当短代码，实测报 `no template found for shortcode "skills"`。
+所以播放器是自己写的。
+
+### 文件位置（都在站点根目录，不动主题）
+
+| 文件 | 作用 |
+| --- | --- |
+| `layouts/shortcodes/music.html` | 短代码本体：结构 + 交互脚本（**样式不在这里**） |
+| `assets/css/custom.css`（第 3 节） | 音乐盒全部样式，随全站样式表加载 |
+| `static/music/` | 音乐文件，短代码默认从这里读 |
+| `static/images/covers/` | 封面图，短代码默认从这里读 |
+
+### 用法
+
+```text
+{{</* music src="歌名.mp3" title="歌名" artist="歌手" cover="封面.jpg" loop="true" */>}}
+```
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `src` | 是 | 默认相对 `/music/`；以 `/` 或 `http(s)://` 开头则原样使用 |
+| `title` | 否 | 歌名，缺省「未命名音轨」 |
+| `artist` | 否 | 歌手/说明，缺省「未知歌手」 |
+| `cover` | 否 | 默认相对 `/images/covers/`；不填则显示渐变 + 音符占位 |
+| `loop` | 否 | `true` 循环播放，并在歌手名旁显示「循环」小标签 |
+
+### 实现要点
+
+- **只在写了短代码的文章里出现**，不是全站背景音乐。
+- 毛玻璃用的都是主题已有的变量（`--c-surface-overlay`、`--c-border`、`--blur-lg`、`--gradient-primary`、
+  `--shadow-md`），所以**深浅色自动跟随**，每个变量都带 fallback。实测：浅色 `rgba(255,252,250,.72)` /
+  深色 `rgba(26,20,18,.72)`，`backdrop-filter: blur(16px) saturate(1.2)`。
+- 样式放在全站样式表 `assets/css/custom.css` 第 3 节（minified 约 1.6 KB），随 `custom.min.css` 加载。
+  最初是短代码内联 `<style>` + `.Page.Store` 去重，结果出现过一次**样式整块丢失**：页面只剩裸 HTML
+  （封面按原图撑满、循环标签变纯文本、按钮退化成小点）。内联注入依赖内容渲染路径，不可靠，
+  所以移到全站样式表——保证会加载、可缓存、走指纹，换主题变量时也统一生效。
+- 每个播放器 id 用 `.Ordinal` 生成（`music-box-0/1`），互不干扰。
+- 功能：播放/暂停、点击进度条跳转、时间显示、循环、音频加载失败提示、`aria-pressed`/`aria-label` 无障碍状态、
+  `prefers-reduced-motion` 下关闭封面旋转。
+- 封面是**圆形**（唱片面），播放时缓慢旋转（14s 一圈），暂停即停；无封面时同一个圆形里显示渐变 + 音符占位。
+
+### 验证（Chrome headless + `hugo server`）
+
+| 检查 | 结果 |
+| --- | --- |
+| 两个播放器渲染 | 2 个，id 不重复，样式块只 1 份 |
+| 无封面 / 有封面 | 分别显示音符占位 / 封面图 |
+| `loop` | 仅第二个 `audio.loop === true`，且显示「循环」标签 |
+| 点击播放 | `paused=false`，`currentTime` 递增，图标切暂停，`aria-pressed=true` |
+| 点击进度 25/50/75% | 1.82s / 3.64s / 5.45s（时长 7.28s，准确） |
+| 暂停 | `paused=true`，图标与 aria 复原 |
+| 深色模式 | 背景切到 `rgba(26,20,18,.72)` |
+| 其他页面 | `/posts/hello/` 无 `.music-box`、无额外样式、无报错 |
+
+> 踩坑记录：调试时用 `python -m http.server` 托管构建产物，进度条点了没反应——是 Python 自带的静态服务
+> **不支持 Range 请求**，浏览器无法 seek。换 `hugo server`（`Accept-Ranges: bytes`，206）后一切正常。
+> 也就是说：用 `hugo server` 或线上部署都不会有这个问题。
+
+### 测试用的临时文件（可删）
+
+- `content/posts/music-test.md` —— 测试文章，日期是过去时间（**Hugo 默认不构建未来日期的文章**，
+  一开始写了 22:30 而当时 22:19，整篇被跳过，排查了一会儿）
+- `static/music/demo.wav` —— 6 秒占位音轨（C 大调琶音，314 KB）
+- `static/images/covers/demo-cover.jpg` —— 占位封面
+
+换成自己的音乐后，这三个文件都可以删掉。
+
+---
+
+## 13. 备份 / 回滚
 
 迁移前的状态都在 git 里（上一个提交）。
 
